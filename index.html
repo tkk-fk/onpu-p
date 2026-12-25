@@ -53,6 +53,14 @@ button:focus-visible{outline:4px solid #111;outline-offset:2px}
 .opt .seg[data-key=set] button{min-width:clamp(62px,12vw,110px)}
 .opt .seg[data-key=tone] button{min-width:clamp(68px,12vw,110px)}
 
+#ask{position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.45)}
+#ask.on{display:flex}
+#ask>div{background:#fff;border-radius:22px;padding:26px 22px;text-align:center;max-width:420px}
+#ask p{font-size:clamp(19px,3vw,24px);line-height:1.7;margin-bottom:18px}
+#ask button{min-height:54px;min-width:116px;margin:0 6px;border-radius:16px;font-size:20px;background:#efeae0}
+#askNo{background:var(--start)!important}
+@media (max-width:345px){.opt{gap:6px}.opt>span{width:4.9em;font-size:15px}.opt .seg[data-key=set] button{min-width:0;padding:6px 3px;font-size:14px}#setup .opt .seg.four button,.opt .seg[data-key=tone] button{min-width:48px}.opt .seg button{min-width:80px}}
+
 /* ===== メイン ===== */
 #main{flex-direction:column}
 #stage{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;position:relative;display:flex;align-items:flex-start;padding:14px 12px}
@@ -147,6 +155,11 @@ button:disabled{opacity:.3;cursor:default}
   <button id="begin">はじめる</button>
   <small id="credit">こえ：HTS Voice "Mei"（名古屋工業大学 / CC BY 3.0）を加工</small>
 </section>
+
+<div id="ask" role="alertdialog" aria-modal="true" aria-labelledby="askMsg"><div>
+  <p id="askMsg">つかえない おんぷが きえるよ。<br>いいですか？</p>
+  <button id="askNo">もどる</button><button id="askYes">いいよ</button>
+</div></div>
 
 <section class="screen" id="main">
   <div id="stage"><button id="go"></button><div id="lane"></div><div id="caret"></div></div>
@@ -244,8 +257,9 @@ function move(ms,m,i,m2,at,cfg){
 function refill(ms,cfg){
   let q=blank(cfg);
   for(const k of ms.flat()){
+    if(TYPES[k].t>cfg.cap) continue;
     let m=lastBar(q);
-    if(!cfg.free && q[m].length && (k==='beg' || (TYPES[k].dyn && total(q[m])===cfg.cap) || (!TYPES[k].rep && !canPut(q,m,k,cfg)))) m++;
+    if(!cfg.free && q[m].length && (k==='beg' || (k!=='end' && q[m].includes('end')) || (TYPES[k].dyn && total(q[m])===cfg.cap) || (!TYPES[k].rep && !canPut(q,m,k,cfg)))) m++;
     if(m<q.length && canPut(q,m,k,cfg)) q=put(q,m,q[m].length,k,cfg).ms;
     else if(TYPES[k].t) break;
   }
@@ -381,6 +395,7 @@ function render(){
       box.appendChild(b);
     });
   });
+  if(P && P.now) blks()[P.now.i].classList.add('now');
   lane.classList.toggle('scr',$('stage').scrollHeight>$('stage').clientHeight+1);
   if(S.sel===null) caret(null);
   else if(S.sel===-1){ if(S.sm) caret(bars()[S.sm],'L'); else caret($('go'),'R'); }
@@ -528,7 +543,7 @@ function dragUp(e){
       const res=put(S.ms,d.at[0],d.at[1],d.k,S.cfg); S.ms=res.ms; S.trash=null;
       render(); placed(d.at[0],res.i,d.k); return;
     }
-  }else if(d.off){ S.ms=del(S.ms,d.from.m,d.from.i); S.trash=null; }
+  }else if(d.off){ if(e.type==='pointerup'){ S.ms=del(S.ms,d.from.m,d.from.i); S.trash=null; } } /* 端末側の中断（pointercancel）では消さない */
   else if(d.at){ S.ms=move(S.ms,d.from.m,d.from.i,d.at[0],d.at[1],S.cfg)||S.ms; S.trash=null; }
   render();
 }
@@ -675,17 +690,23 @@ document.querySelectorAll('.seg').forEach(s=>s.addEventListener('click',e=>{
   const b=e.target.closest('button'); if(!b) return;
   S[s.dataset.key]=b.dataset.v; renderSeg();
 }));
-$('begin').onclick=()=>{
+$('askNo').onclick=()=>{ $('ask').classList.remove('on'); $('begin').focus(); };
+$('askYes').onclick=()=>{ $('ask').classList.remove('on'); begin(true); };
+$('begin').onclick=()=>begin(false);
+function begin(ok){
   audio();
-  /* 3しゅるいに変えたとき、使えない音符が残っていたら空から始める */
-  const cfg=makeCfg(+S.meter,+S.bars), keep=S.prog.every(k=>SETS[S.set].includes(base(k)) && (S.set==='max' || !TYPES[k].acc));
-  if(!keep) S.ms=blank(cfg); else if(cfg.cap!==S.cfg.cap || cfg.bars!==S.cfg.bars) S.ms=refill(S.ms,cfg);
+  const cfg=makeCfg(+S.meter,+S.bars), before=S.prog.join(' ');
+  /* 使えない種類を外し（アクセントは札だけ外す）、拍子が変わったら入れなおす */
+  let ms=S.ms.map(b=>b.filter(k=>SETS[S.set].includes(base(k))).map(k=>S.set==='max' ? k : base(k)));
+  if(cfg.cap!==S.cfg.cap || cfg.bars!==S.cfg.bars) ms=refill(ms,cfg);
+  if(!ok && ms.flat().join(' ')!==before){ $('ask').classList.add('on'); $('askNo').focus(); return; }
+  S.ms=ms;
   S.cfg=cfg; S.sm=0;
   S.sel=null; S.trash=null;
   if(ctx && S.tone==='voice') Object.keys(VOICE.c).forEach(clip); /* 先に用意して遅れを防ぐ */
   $('setup').classList.remove('active'); $('main').classList.add('active');
   renderPal(); layout(); palShapes(); render();
-};
+}
 $('back').onclick=()=>{ stop(); $('main').classList.remove('active'); $('setup').classList.add('active'); };
 $('go').onclick=()=> S.playing ? stop() : start();
 $('del').onclick=removeOne;
